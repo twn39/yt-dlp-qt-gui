@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Python
+        id: setup-python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -57,20 +58,46 @@ jobs:
         uses: astral-sh/setup-uv@v4
         with:
           version: "latest"
+          enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --dev
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-location }}
+        run: uv sync --dev --frozen
 
       - name: Build executable
         env:
           PYTHONIOENCODING: utf-8
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-location }}
         run: uv run python build.py
+
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ./dist/yt-dlp-qt-gui.app/Contents/MacOS/yt-dlp-qt-gui --version
+          ./dist/yt-dlp-qt-gui.app/Contents/MacOS/yt-dlp-qt-gui --help
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          ./dist/yt-dlp-qt-gui/yt-dlp-qt-gui --version
+          ./dist/yt-dlp-qt-gui/yt-dlp-qt-gui --help
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $ver = & .\dist\yt-dlp-qt-gui\yt-dlp-qt-gui.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $ver
+          $help = & .\dist\yt-dlp-qt-gui\yt-dlp-qt-gui.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $help
 
       - name: Archive build (macOS)
         if: runner.os == 'macOS'
         run: |
           cd dist
-          zip -r ../${{ matrix.artifact_name }} yt-dlp-qt-gui.app
+          ditto -c -k --keepParent yt-dlp-qt-gui.app ../${{ matrix.artifact_name }}
 
       - name: Archive build (Windows)
         if: runner.os == 'Windows'
@@ -97,7 +124,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4

@@ -204,37 +204,30 @@ def optimize_app_size(app_path: str) -> None:
                     if os.path.islink(symlink):
                         os.remove(symlink)
 
-    # 2. 精简 Qt 插件
-    print("\n[2/3] 精简 Qt 插件...")
+    # 2. 兜底精简 Qt 插件（与 yt-dlp-qt-gui.spec 白名单对齐）
+    print("\n[2/3] 检查并精简 Qt 插件...")
 
-    # imageformats: 只保留 jpg/gif/ico
+    keep_plugin_dirs = {"platforms", "styles", "imageformats"}
+    if os.path.isdir(qt_plugins_dir):
+        for plugin_dir in os.listdir(qt_plugins_dir):
+            full_dir = os.path.join(qt_plugins_dir, plugin_dir)
+            if os.path.isdir(full_dir) and plugin_dir not in keep_plugin_dirs:
+                remove_path(full_dir, f"插件目录: {plugin_dir}")
+
+    # imageformats: 只保留 jpeg/ico
     img_dir = os.path.join(qt_plugins_dir, "imageformats")
     if os.path.isdir(img_dir):
-        keep_img = {"libqjpeg.dylib", "libqgif.dylib", "libqico.dylib"}
+        keep_img = {"libqjpeg.dylib", "libqico.dylib"}
         for f in os.listdir(img_dir):
             if f.endswith(".dylib") and f not in keep_img:
                 remove_path(os.path.join(img_dir, f), f"图片插件: {f}")
 
-    # platforms: 删除 offscreen（仅调试用）
-    remove_path(
-        os.path.join(qt_plugins_dir, "platforms", "libqoffscreen.dylib"),
-        "平台插件: offscreen",
-    )
-    # platforminputcontexts: 删除虚拟键盘插件
-    remove_path(
-        os.path.join(qt_plugins_dir, "platforminputcontexts", "libqtvirtualkeyboardplugin.dylib"),
-        "输入插件: virtualkeyboard",
-    )
-    # generic: 删除触控插件
-    remove_path(
-        os.path.join(qt_plugins_dir, "generic", "libqtuiotouchplugin.dylib"),
-        "通用插件: tuiotouch",
-    )
-    # iconengines: 删除 svg 图标引擎（QtSvg 已移除）
-    remove_path(
-        os.path.join(qt_plugins_dir, "iconengines", "libqsvgicon.dylib"),
-        "图标引擎: svgicon",
-    )
+    # platforms: 仅保留 cocoa
+    plat_dir = os.path.join(qt_plugins_dir, "platforms")
+    if os.path.isdir(plat_dir):
+        for f in os.listdir(plat_dir):
+            if f.endswith(".dylib") and f != "libqcocoa.dylib":
+                remove_path(os.path.join(plat_dir, f), f"平台插件: {f}")
 
     # 3. qtawesome 字体不做精简
     # qtawesome/__init__.py 硬编码注册所有 family 的全部变体（FA5+FA6 各 solid/regular/brands），

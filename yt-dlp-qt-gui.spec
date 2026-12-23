@@ -6,6 +6,7 @@ PyInstaller 配置文件 - macOS 极致精简版
 
 import importlib.metadata
 import os
+import platform
 import sys
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
@@ -144,6 +145,8 @@ a = Analysis(
         'PySide6.QtCore',
         'PySide6.QtGui',
         'PySide6.QtWidgets',
+        # PySide6-Essentials 不含 PySide6 元包，hook-PySide6 的版本检测会跳过此模块
+        'PySide6.support.deprecated',
         'qtawesome',
         'qtawesome.iconic_font',
         'yt_dlp',
@@ -178,45 +181,113 @@ a = Analysis(
 )
 
 # ============================================================
-# 进一步过滤：移除不需要的 Qt 翻译、示例、插件等
+# 白名单过滤：只保留运行必需的 Qt 框架与插件，拦截插件传递反拉
 # ============================================================
 
-# 过滤掉不需要的 Qt 插件
-qt_plugins_to_keep = {
-    'platforms',      # 平台插件（必须）
-    'styles',         # 样式插件
-    'iconengines',    # 图标引擎（qtawesome 可能需要）
-    'imageformats',   # 图片格式（logo.jpg 需要）
-    'tls',            # TLS 后端（虽然不用 QtNetwork，但某些系统可能需要）
+_KEEP_QT_FRAMEWORKS_MAC = {'QtCore', 'QtGui', 'QtWidgets', 'QtDBus'}
+_KEEP_QT_DLLS_WIN = {'qt6core.dll', 'qt6gui.dll', 'qt6widgets.dll', 'qt6dbus.dll'}
+_KEEP_QT_LIBS_LINUX = (
+    'libqt6core.',
+    'libqt6gui.',
+    'libqt6widgets.',
+    'libqt6dbus.',
+    'libqt6xcbqpa.',
+    'libqt6waylandclient.',
+    'libqt6waylandeglclienthwintegration.',
+    'libqt6wlshellintegration.',
+    'libqt6opengl.',
+)
+
+_KEEP_IMAGEFORMATS = {'qjpeg', 'libqjpeg', 'qico', 'libqico'}
+_KEEP_PLATFORMS_MAC = {'libqcocoa.dylib'}
+_KEEP_PLATFORMS_WIN = {'qwindows.dll'}
+_KEEP_PLATFORMS_LINUX_PREFIXES = ('libqxcb.', 'libqwayland')
+
+_DROP_QT_SUBDIRS = {'translations', 'qml', 'metatypes', 'libexec'}
+_KEEP_PLUGIN_DIRS_LINUX_EXTRA = {
+    'platformthemes',
+    'wayland-decoration-client',
+    'wayland-graphics-integration-client',
+    'wayland-shell-integration',
+    'xcbglintegrations',
 }
 
-# 手动从 datas 和 binaries 中过滤掉不需要的 Qt 插件和翻译
-def _is_unwanted_qt_asset(tup):
-    """判断是否为不需要的 Qt 资源"""
-    path = tup[0] if isinstance(tup, (list, tuple)) else str(tup)
-    
-    # 排除 Qt 翻译文件（几十MB）
-    if 'translations' in path and ('qt_' in path or 'qtbase_' in path or 'qtmultimedia' in path):
-        # 保留中文翻译（如果需要的话），否则全排除
-        # 本项目界面是中文的，但 Qt 自带的翻译主要是标准对话框
-        return True
-    
-    # 排除 Qt 插件目录中不需要的类型
-    for plugin_dir in ['qml', 'quick3d', 'webview', 'webengine', 'multimedia', 
-                        'geoservices', 'position', 'sensors', 'gamepads',
-                        'renderers', 'scenegraph']:
-        if f'/{plugin_dir}/' in path or f'\\{plugin_dir}\\' in path:
+
+def _is_unwanted_qt_entry(tup) -> bool:
+    """判断 PyInstaller 收集的条目是否为不需要的 Qt 资产/插件/库"""
+    dest = (tup[0] if isinstance(tup, (list, tuple)) else str(tup)).replace('\\', '/')
+    parts = dest.split('/')
+
+    # 非 PySide6 条目不干预
+    if 'PySide6' not in parts:
+        return False
+
+    ps_idx = parts.index('PySide6')
+    rel = parts[ps_idx + 1 :]
+    if not rel:
+        return False
+
+    # 1. 排除不必要的 Qt 子目录（翻译、QML、元类型、libexec）
+    if rel[0] == 'Qt' and len(rel) >= 2:
+        if rel[1] in _DROP_QT_SUBDIRS:
             return True
-    
+
+        # 2. Qt/plugins 白名单过滤
+        if rel[1] == 'plugins' and len(rel) >= 3:
+            plugin_dir = rel[2]
+            filename = rel[-1].lower()
+            stem = os.path.splitext(filename)[0]
+
+            if plugin_dir == 'platforms':
+                if sys.platform == 'darwin':
+                    return filename not in _KEEP_PLATFORMS_MAC
+                if sys.platform == 'win32':
+                    return filename not in _KEEP_PLATFORMS_WIN
+                return not filename.startswith(_KEEP_PLATFORMS_LINUX_PREFIXES)
+
+            if plugin_dir == 'styles':
+                return False
+
+            if plugin_dir == 'imageformats':
+                return stem not in _KEEP_IMAGEFORMATS
+
+            if sys.platform.startswith('linux') and plugin_dir in _KEEP_PLUGIN_DIRS_LINUX_EXTRA:
+                return False
+
+            # 其余插件目录（iconengines/tls/generic/platforminputcontexts/sqldrivers 等）全部排除
+            return True
+
+        # 3. Qt/lib 框架与共享库白名单过滤
+        if rel[1] == 'lib' and len(rel) >= 3:
+            entry = rel[2]
+            entry_lower = entry.lower()
+            if sys.platform == 'darwin':
+                if entry.endswith('.framework'):
+                    return entry[: -len('.framework')] not in _KEEP_QT_FRAMEWORKS_MAC
+                if entry_lower.startswith(('libav', 'libsw', 'libqt6')):
+                    return True
+            elif sys.platform.startswith('linux'):
+                if entry_lower.startswith('libqt6'):
+                    return not entry_lower.startswith(_KEEP_QT_LIBS_LINUX)
+
+    # 4. Windows 下 PySide6 根目录的 Qt6*.dll 与软件 OpenGL 渲染器
+    if sys.platform == 'win32' and len(rel) == 1:
+        name_lower = rel[0].lower()
+        if name_lower == 'opengl32sw.dll':
+            return True
+        if name_lower.startswith('qt6') and name_lower.endswith('.dll'):
+            return name_lower not in _KEEP_QT_DLLS_WIN
+
     return False
 
-# 过滤 datas
-a.datas = [d for d in a.datas if not _is_unwanted_qt_asset(d)]
 
-# 过滤 binaries
-a.binaries = [b for b in a.binaries if not _is_unwanted_qt_asset(b)]
+a.datas = [d for d in a.datas if not _is_unwanted_qt_entry(d)]
+a.binaries = [b for b in a.binaries if not _is_unwanted_qt_entry(b)]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+
+# macOS 上按本机架构裁剪 PySide6 universal2 胖二进制，可节省约一半 Qt 体积
+_target_arch = platform.machine() if sys.platform == 'darwin' else None
 
 # 生成可执行文件
 exe = EXE(
@@ -232,7 +303,7 @@ exe = EXE(
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=True,
-    target_arch=None,
+    target_arch=_target_arch,
     codesign_identity=None,
     entitlements_file=None,
     icon='logo.icns',

@@ -5,6 +5,11 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -18,6 +23,7 @@ jobs:
         uses: astral-sh/setup-uv@v4
         with:
           version: "latest"
+          enable-cache: true
 
       - name: Set up Python
         id: setup-python
@@ -28,7 +34,7 @@ jobs:
       - name: Install dependencies
         env:
           UV_PYTHON: ${{ steps.setup-python.outputs.python-location }}
-        run: uv sync --dev
+        run: uv sync --dev --frozen
 
       - name: Run ruff check
         env:
@@ -62,6 +68,7 @@ jobs:
         uses: astral-sh/setup-uv@v4
         with:
           version: "latest"
+          enable-cache: true
 
       - name: Set up Python
         id: setup-python
@@ -88,7 +95,7 @@ jobs:
       - name: Install dependencies
         env:
           UV_PYTHON: ${{ steps.setup-python.outputs.python-location }}
-        run: uv sync --dev
+        run: uv sync --dev --frozen
 
       - name: Run tests (Linux with offscreen platform)
         if: runner.os == 'Linux'
@@ -112,3 +119,76 @@ jobs:
           name: codecov-umbrella
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
+
+  package:
+    name: Package Smoke Test (${{ matrix.os }})
+    needs: lint
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Set up Python
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libegl1 \
+            libxkbcommon-x11-0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-randr0 \
+            libxcb-render-util0 \
+            libxcb-xinerama0 \
+            libxcb-xfixes0
+
+      - name: Install dependencies
+        env:
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-location }}
+        run: uv sync --dev --frozen
+
+      - name: Build executable
+        env:
+          PYTHONIOENCODING: utf-8
+          UV_PYTHON: ${{ steps.setup-python.outputs.python-location }}
+        run: uv run python build.py
+
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ./dist/yt-dlp-qt-gui.app/Contents/MacOS/yt-dlp-qt-gui --version
+          ./dist/yt-dlp-qt-gui.app/Contents/MacOS/yt-dlp-qt-gui --help
+
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          ./dist/yt-dlp-qt-gui/yt-dlp-qt-gui --version
+          ./dist/yt-dlp-qt-gui/yt-dlp-qt-gui --help
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $ver = & .\dist\yt-dlp-qt-gui\yt-dlp-qt-gui.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $ver
+          $help = & .\dist\yt-dlp-qt-gui\yt-dlp-qt-gui.exe --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $help

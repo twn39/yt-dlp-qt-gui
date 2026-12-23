@@ -30,7 +30,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 dependencies = [
-    "pyside6>=6.10.1",
+    "pyside6-essentials>=6.10.1",
     "qtawesome>=1.4.1",
     "yt-dlp>=2026.8.19",
     "click>=8.3.3",
